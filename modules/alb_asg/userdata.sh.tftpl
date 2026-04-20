@@ -1,0 +1,41 @@
+#!/bin/bash
+set -eux
+
+dnf update -y
+dnf install -y httpd php php-mysqlnd php-json php-mbstring mariadb105 awscli unzip curl
+
+curl -sS https://getcomposer.org/installer | php
+mv composer.phar /usr/local/bin/composer
+
+systemctl enable httpd
+systemctl start httpd
+
+mkdir -p /var/www/html
+aws s3 cp s3://${bucket_name}/ /var/www/html/ --recursive --region ${aws_region}
+
+sed -i "s|##DB_HOST##|${db_host}|g" /var/www/html/db-config.php
+sed -i "s|##DB_USER##|${db_user}|g" /var/www/html/db-config.php
+sed -i "s|##DB_PASSWORD##|${db_password}|g" /var/www/html/db-config.php
+
+cat > /etc/profile.d/app_env.sh <<EOT
+export AWS_REGION=${aws_region}
+export SES_SENDER_EMAIL=${ses_sender_email}
+export SES_RECIPIENT_EMAIL=${ses_recipient_email}
+EOT
+
+cat >> /etc/httpd/conf/httpd.conf <<EOT
+
+SetEnv AWS_REGION ${aws_region}
+SetEnv SES_SENDER_EMAIL ${ses_sender_email}
+SetEnv SES_RECIPIENT_EMAIL ${ses_recipient_email}
+EOT
+
+cd /var/www/html
+composer install --no-dev --optimize-autoloader
+
+mysql -h ${db_host} -u ${db_user} -p${db_password} < /var/www/html/articles.sql || true
+
+chown -R apache:apache /var/www/html
+chmod -R 755 /var/www/html
+
+systemctl restart httpd
